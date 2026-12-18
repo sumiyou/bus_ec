@@ -46,7 +46,7 @@ save() {
 
 if [ "$mode" = check ]; then
   python -m gbus.collect --check --data-dir store/data >>"$out" 2>&1; a=$?
-  python -m gbus.incheon --check --data-dir store/data/incheon >>"$out" 2>&1; b=$?
+  python retry_incheon.py --check --data-dir store/data/incheon >>"$out" 2>&1; b=$?
   echo "경기: $([ $a = 0 ] && echo 정상 || echo 실패), 인천: $([ $b = 0 ] && echo 정상 || echo 실패)"
   save "연결 확인 $(date '+%F %T')"
   [ $a = 0 ] && [ $b = 0 ]; exit $?
@@ -58,7 +58,7 @@ case "$mode" in
     cmd=(python -m gbus.collect --commute "$mode" --data-dir store/data) ;;
   incheon)
     read -r rid start < <(python -c "import json; r=json.load(open('incheon.json',encoding='utf-8-sig'))['routes'][0]; print(r['id'], r['startTime'])")
-    cmd=(python -m gbus.incheon --route "$rid" --data-dir store/data/incheon) ;;
+    cmd=(python retry_incheon.py --route "$rid" --data-dir store/data/incheon) ;;
   *) echo "모르는 모드: $mode"; exit 1 ;;
 esac
 
