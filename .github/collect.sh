@@ -17,7 +17,7 @@ esac
 today=$(date +%F)
 echo "mode=$mode date=$today"
 
-if [ "$mode" != check ]; then
+if [ "$mode" != check ] && [ "$EVENT" = schedule ]; then   # 직접 실행은 기간과 상관없이 돈다
   from=$GBUS_FROM; [ "$mode" = incheon ] && from=$INCHEON_FROM
   if [[ "$today" < "$from" || "$today" > "$RUN_UNTIL" ]]; then echo "기간 밖이라 끝냄"; exit 0; fi
 fi
