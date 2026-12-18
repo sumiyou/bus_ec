@@ -1,0 +1,6 @@
+.env
+data/
+cfg/
+store/
+__pycache__/
+*.json
