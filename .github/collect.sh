@@ -4,33 +4,18 @@
 set -u
 
 case "$EVENT" in
-  schedule)
-    case "$SCHEDULE" in
-      '37 20 * * 0-4') mode=morning ;;
-      '37 6 * * 1-5') mode=evening ;;
-      *) mode=incheon ;;
-    esac ;;
-  workflow_dispatch) mode=${MODE_INPUT:-check} ;;
+  schedule) mode=auto ;;
+  workflow_dispatch) mode=${MODE_INPUT:-auto} ;;
   push) mode=${REF_NAME#run-} ;;
   *) mode=check ;;
 esac
-today=$(date +%F)
-echo "mode=$mode date=$today"
-
-if [ "$mode" != check ] && [ "$EVENT" = schedule ]; then   # 직접 실행은 기간과 상관없이 돈다
-  from=$GBUS_FROM; [ "$mode" = incheon ] && from=$INCHEON_FROM
-  if [[ "$today" < "$from" || "$today" > "$RUN_UNTIL" ]]; then echo "기간 밖이라 끝냄"; exit 0; fi
-fi
+echo "mode=$mode now=$(date '+%F %T')"
 
 cp cfg/config.json cfg/incheon.json cfg/calendar.json cfg/timetable.json . || { echo "설정 파일을 못 읽음"; exit 1; }
-if [ "$mode" != check ] && python -c "import json,sys; sys.exit(0 if any(h['date']=='$today' for h in json.load(open('calendar.json',encoding='utf-8-sig'))['holidays']) else 1)"; then
-  echo "공휴일이라 끝냄"; exit 0
-fi
 [ -n "${GBUS_API_KEY:-}" ] || { echo "Secret GBUS_API_KEY가 없음"; exit 1; }
 printf 'GBUS_API_KEY=%s\n' "$GBUS_API_KEY" > .env
 
 mkdir -p store/data/incheon
-out="store/data/actions-$(date +%Y%m%d-%H%M)-$mode.log"   # 파이썬 출력은 여기에만
 git -C store config user.name 'gbus-collector'
 git -C store config user.email 'gbus-collector@users.noreply.github.com'
 
@@ -44,7 +29,17 @@ save() {
   echo "[주의] 기록 올리기 실패"
 }
 
+# 사슬의 다음 실행을 띄운다. 실패하면 몇 번 다시 시도한다(감시용 cron이 마지막 안전망).
+chain() {
+  for i in 1 2 3 4 5; do
+    gh workflow run collect.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=auto >/dev/null 2>&1 && { echo "다음 실행 예약함"; return 0; }
+    sleep 20
+  done
+  echo "[주의] 다음 실행 예약 실패"
+}
+
 if [ "$mode" = check ]; then
+  out="store/data/actions-$(date +%Y%m%d-%H%M)-check.log"
   python -m gbus.collect --check --data-dir store/data >>"$out" 2>&1; a=$?
   python retry_incheon.py --check --data-dir store/data/incheon >>"$out" 2>&1; b=$?
   echo "경기: $([ $a = 0 ] && echo 정상 || echo 실패), 인천: $([ $b = 0 ] && echo 정상 || echo 실패)"
@@ -52,20 +47,28 @@ if [ "$mode" = check ]; then
   [ $a = 0 ] && [ $b = 0 ]; exit $?
 fi
 
+if [ "$mode" = auto ]; then
+  read -r mode wait_s < <(python next_window.py)
+  echo "다음 구간: $mode, ${wait_s}초 뒤"
+  [ "$mode" = none ] && { echo "수집 기간이 끝나 사슬을 멈춤"; exit 0; }
+  # 한 실행은 6시간을 넘길 수 없어, 2시간 넘게 남았으면 기다리다가 다음 실행에 넘긴다
+  if [ "$wait_s" -gt 7200 ]; then
+    hop=$(( wait_s - 1800 )); [ "$hop" -gt 18000 ] && hop=18000
+    echo "${hop}초 기다린 뒤 다음 실행에 넘김"; sleep "$hop"; chain; exit 0
+  fi
+  [ "$wait_s" -gt 0 ] && { echo "${wait_s}초 기다림"; sleep "$wait_s"; }
+  chained=1
+fi
+
 case "$mode" in
-  morning|evening)
-    start=$(python -c "import json; print(next(c['startTime'] for c in json.load(open('config.json',encoding='utf-8-sig'))['commutes'] if c['id']=='$mode'))")
-    cmd=(python -m gbus.collect --commute "$mode" --data-dir store/data) ;;
+  morning|evening) cmd=(python -m gbus.collect --commute "$mode" --data-dir store/data) ;;
   incheon)
-    read -r rid start < <(python -c "import json; r=json.load(open('incheon.json',encoding='utf-8-sig'))['routes'][0]; print(r['id'], r['startTime'])")
+    rid=$(python -c "import json; print(json.load(open('incheon.json',encoding='utf-8-sig'))['routes'][0]['id'])")
     cmd=(python retry_incheon.py --route "$rid" --data-dir store/data/incheon) ;;
   *) echo "모르는 모드: $mode"; exit 1 ;;
 esac
 
-# 예약 실행은 늦을 수 있어 일찍 깨우고, 시작 1분 전까지 기다린다
-wait_s=$(( $(date -d "today $start" +%s) - 60 - $(date +%s) ))
-if [ "$wait_s" -gt 0 ]; then echo "${wait_s}초 기다림"; sleep "$wait_s"; fi
-
+out="store/data/actions-$(date +%Y%m%d-%H%M)-$mode.log"   # 파이썬 출력은 여기에만
 "${cmd[@]}" >>"$out" 2>&1 &
 pid=$!
 echo "수집 시작"
@@ -76,4 +79,5 @@ done
 wait "$pid"; rc=$?
 echo "수집 끝 (rc=$rc)"
 save "$mode 수집 끝 $(date '+%F %T')"
+[ "${chained:-0}" = 1 ] && chain
 exit $rc
