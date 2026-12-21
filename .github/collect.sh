@@ -72,12 +72,32 @@ case "$mode" in
   *) echo "모르는 모드: $mode"; exit 1 ;;
 esac
 
+# 실행 서버에 따라 공공데이터포털이 아예 응답하지 않는 때가 있다(2026-12-21 낮에 한 번 봄).
+# 사슬로 돈 실행이면, 막혔을 때 새 실행(새 서버)으로 넘긴다.
+relaunch() { echo "[주의] $1, 새 실행으로 넘김"; save "$mode 서버 교체 $(date '+%F %T')"; chain; exit 0; }
+if [ "${chained:-0}" = 1 ]; then
+  ok=0
+  for i in 1 2 3; do curl -s -m 10 -o /dev/null https://apis.data.go.kr/ && { ok=1; break; }; sleep 10; done
+  [ "$ok" = 1 ] || relaunch "API 서버에 연결 안 됨"
+fi
+
+raw=store/data/raw; [ "$mode" = incheon ] && raw=store/data/incheon/raw
+mkdir -p "$raw"
 out="store/data/actions-$(date +%Y%m%d-%H%M)-$mode.log"   # 파이썬 출력은 여기에만
 "${cmd[@]}" >>"$out" 2>&1 &
 pid=$!
+started=$(date +%s)
 echo "수집 시작"
 while kill -0 "$pid" 2>/dev/null; do
-  for _ in $(seq 90); do kill -0 "$pid" 2>/dev/null || break; sleep 10; done
+  for _ in $(seq 90); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 10
+    # 시작 6분 뒤부터, 6분 넘게 저장이 없으면 막힌 것으로 본다
+    if [ "${chained:-0}" = 1 ] && [ $(( $(date +%s) - started )) -gt 360 ]; then
+      last=$(stat -c %Y "$raw"/*.jsonl 2>/dev/null | sort -n | tail -1)
+      if [ $(( $(date +%s) - ${last:-0} )) -gt 360 ]; then kill "$pid"; wait "$pid"; relaunch "6분 넘게 저장 없음"; fi
+    fi
+  done
   save "$mode 중간 저장 $(date '+%F %T')"
 done
 wait "$pid"; rc=$?
