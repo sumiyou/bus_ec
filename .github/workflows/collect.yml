@@ -18,7 +18,7 @@ permissions:
   actions: write
 
 concurrency:
-  group: ${{ (github.event_name != 'push' || github.ref_name == 'run-auto') && 'chain' || github.ref_name }}
+  group: ${{ inputs.mode == 'check' && 'check' || ((github.event_name != 'push' || github.ref_name == 'run-auto') && 'chain' || github.ref_name) }}
   cancel-in-progress: false
 
 env:

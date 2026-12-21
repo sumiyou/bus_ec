@@ -38,6 +38,10 @@ chain() {
   echo "[주의] 다음 실행 예약 실패"
 }
 
+if [ "$mode" = dispatchtest ]; then   # 다음 실행 띄우기가 되는지만 본다(연결 확인을 띄움)
+  gh workflow run collect.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=check && echo "띄우기 성공"; exit $?
+fi
+
 if [ "$mode" = check ]; then
   out="store/data/actions-$(date +%Y%m%d-%H%M)-check.log"
   python -m gbus.collect --check --data-dir store/data >>"$out" 2>&1; a=$?
